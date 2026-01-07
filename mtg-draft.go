@@ -38,6 +38,7 @@ type ScryfallCard struct {
 	Rarity     string            `json:"rarity"`
 	TypeLine   string            `json:"type_line"`
 	OracleText string            `json:"oracle_text"`
+	AllParts   []interface{}     `json:"all_parts"`
 }
 
 func downloadArt(card ScryfallCard, artFileName string, wg *sync.WaitGroup) (err error) {
@@ -128,6 +129,12 @@ func getRandomCardsFromSet(setCode string, count int) ([]ScryfallCard, error) {
 			oracleText = ot
 		}
 
+		// Extract all parts
+		allParts := []interface{}{}
+		if ap, ok := cardData["all_parts"].([]interface{}); ok {
+			allParts = ap
+		}
+
 		card := ScryfallCard{
 			ID:         cardData["id"].(string),
 			Name:       cardData["name"].(string),
@@ -136,6 +143,7 @@ func getRandomCardsFromSet(setCode string, count int) ([]ScryfallCard, error) {
 			Rarity:     rarity,
 			TypeLine:   typeLine,
 			OracleText: oracleText,
+			AllParts:   allParts,
 		}
 
 		cards = append(cards, card)
@@ -197,6 +205,12 @@ func getRandomTokenFromSet(setCode string) (*ScryfallCard, error) {
 		oracleText = ot
 	}
 
+	// Extract all parts
+	allParts := []interface{}{}
+	if ap, ok := cardData["all_parts"].([]interface{}); ok {
+		allParts = ap
+	}
+
 	token := &ScryfallCard{
 		ID:         cardData["id"].(string),
 		Name:       cardData["name"].(string),
@@ -205,6 +219,68 @@ func getRandomTokenFromSet(setCode string) (*ScryfallCard, error) {
 		Rarity:     rarity,
 		TypeLine:   typeLine,
 		OracleText: oracleText,
+		AllParts:   allParts,
+	}
+
+	return token, nil
+}
+
+func getTokenByID(id string) (*ScryfallCard, error) {
+	url := fmt.Sprintf("https://api.scryfall.com/cards/%s", id)
+	res, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+
+	var cardData map[string]interface{}
+	if err := json.NewDecoder(res.Body).Decode(&cardData); err != nil {
+		return nil, err
+	}
+
+	// Extract image URIs
+	imageURIs := make(map[string]string)
+	if uris, ok := cardData["image_uris"].(map[string]interface{}); ok {
+		for k, v := range uris {
+			if urlStr, ok := v.(string); ok {
+				imageURIs[k] = urlStr
+			}
+		}
+	}
+
+	// Extract rarity
+	rarity := "common"
+	if r, ok := cardData["rarity"].(string); ok {
+		rarity = r
+	}
+
+	// Extract type line
+	typeLine := ""
+	if t, ok := cardData["type_line"].(string); ok {
+		typeLine = t
+	}
+
+	// Extract oracle text
+	oracleText := ""
+	if ot, ok := cardData["oracle_text"].(string); ok {
+		oracleText = ot
+	}
+
+	// Extract all parts
+	allParts := []interface{}{}
+	if ap, ok := cardData["all_parts"].([]interface{}); ok {
+		allParts = ap
+	}
+
+	token := &ScryfallCard{
+		ID:         cardData["id"].(string),
+		Name:       cardData["name"].(string),
+		ImageURIs:  imageURIs,
+		ScryfallID: cardData["id"].(string),
+		Rarity:     rarity,
+		TypeLine:   typeLine,
+		OracleText: oracleText,
+		AllParts:   allParts,
 	}
 
 	return token, nil
@@ -309,7 +385,26 @@ func generateProperBoosterPack(setCode string) ([]ScryfallCard, error) {
 		boosterCards = boosterCards[:14]
 	}
 
-	// If INCLUDE_TOKEN is true, check if any card in the pack creates tokens, and if so, add a random token
+	// Collect token IDs from all_parts of cards that have tokens
+	var tokenIDSet = make(map[string]bool)
+	for _, card := range boosterCards {
+		for _, part := range card.AllParts {
+			if p, ok := part.(map[string]interface{}); ok {
+				if typ, ok := p["type_line"].(string); ok && strings.Contains(strings.ToLower(typ), "token") {
+					if id, ok := p["id"].(string); ok {
+						tokenIDSet[id] = true
+					}
+				}
+			}
+		}
+	}
+
+	var uniqueTokenIDs []string
+	for id := range tokenIDSet {
+		uniqueTokenIDs = append(uniqueTokenIDs, id)
+	}
+
+	// If INCLUDE_TOKEN is true, check if any card in the pack creates tokens, and if so, add a token
 	if INCLUDE_TOKEN {
 		hasTokenCreator := false
 		for _, card := range boosterCards {
@@ -319,7 +414,14 @@ func generateProperBoosterPack(setCode string) ([]ScryfallCard, error) {
 			}
 		}
 		if hasTokenCreator {
-			token, err := getRandomTokenFromSet(setCode)
+			var token *ScryfallCard
+			var err error
+			if len(uniqueTokenIDs) > 0 {
+				randomID := uniqueTokenIDs[rand.Intn(len(uniqueTokenIDs))]
+				token, err = getTokenByID(randomID)
+			} else {
+				token, err = getRandomTokenFromSet(setCode)
+			}
 			if err == nil {
 				boosterCards = append(boosterCards, *token)
 			} else {
