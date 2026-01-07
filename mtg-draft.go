@@ -16,9 +16,9 @@ import (
 	"github.com/briandowns/spinner"
 )
 
-const NUM_PLAYERS = 2
-const BOOSTERS_PER_PLAYER = 1
-const SET_CODE = "blb"
+const NUM_PLAYERS = 4
+const BOOSTERS_PER_PLAYER = 6
+const SET_CODE = "who"
 const INCLUDE_TOKEN = true
 
 // Card represents a Magic: The Gathering card
@@ -39,6 +39,28 @@ type ScryfallCard struct {
 	TypeLine   string            `json:"type_line"`
 	OracleText string            `json:"oracle_text"`
 	AllParts   []interface{}     `json:"all_parts"`
+	Set        string            `json:"set"`
+	Games      []string          `json:"games"`
+	Layout     string            `json:"layout"`
+}
+
+// progressReader wraps an io.Reader to show download progress
+type progressReader struct {
+	reader io.Reader
+	total  int64
+	read   int64
+}
+
+func (pr *progressReader) Read(p []byte) (int, error) {
+	n, err := pr.reader.Read(p)
+	pr.read += int64(n)
+	if pr.total > 0 {
+		percent := float64(pr.read) / float64(pr.total) * 100
+		fmt.Printf("\rDownloading bulk data: %.1f%% (%d/%d MB)", percent, pr.read/1024/1024, pr.total/1024/1024)
+	} else {
+		fmt.Printf("\rDownloading bulk data: %d MB read", pr.read/1024/1024)
+	}
+	return n, err
 }
 
 func downloadArt(card ScryfallCard, artFileName string, wg *sync.WaitGroup) (err error) {
@@ -74,216 +96,161 @@ func downloadArt(card ScryfallCard, artFileName string, wg *sync.WaitGroup) (err
 	return nil
 }
 
-func getRandomCardsFromSet(setCode string, count int) ([]ScryfallCard, error) {
-	// Use Scryfall API to get random cards from the set
-	url := fmt.Sprintf("https://api.scryfall.com/cards/search?q=set:%s+game:paper&unique=prints", setCode)
-	res, err := http.Get(url)
+func getBulkCards() ([]ScryfallCard, error) {
+	cacheFile := "cache/bulk_default_cards.json"
+	var cards []ScryfallCard
+
+	// Check if cache exists
+	if _, err := os.Stat(cacheFile); err == nil {
+		// Load from cache
+		file, err := os.Open(cacheFile)
+		if err == nil {
+			defer file.Close()
+			if err := json.NewDecoder(file).Decode(&cards); err == nil {
+				return cards, nil
+			}
+		}
+	}
+
+	// Fetch bulk data info
+	res, err := http.Get("https://api.scryfall.com/bulk-data")
 	if err != nil {
 		return nil, err
 	}
 	defer res.Body.Close()
 
-	// Parse the response to get card IDs
-	var result map[string]interface{}
-	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+	var bulkData struct {
+		Data []struct {
+			Type        string `json:"type"`
+			DownloadURI string `json:"download_uri"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&bulkData); err != nil {
 		return nil, err
 	}
 
-	// Extract card data from the response
-	cardsData, ok := result["data"].([]interface{})
-	if !ok || len(cardsData) == 0 {
-		return nil, fmt.Errorf("no cards found in set %s", setCode)
+	var downloadURI string
+	for _, data := range bulkData.Data {
+		if data.Type == "default_cards" {
+			downloadURI = data.DownloadURI
+			break
+		}
+	}
+	if downloadURI == "" {
+		return nil, fmt.Errorf("default_cards bulk data not found")
 	}
 
-	// For simplicity, just take the first 'count' cards
-	// In a real implementation, you'd want to randomize this
-	var cards []ScryfallCard
-	for i := 0; i < count && i < len(cardsData); i++ {
-		cardData := cardsData[i].(map[string]interface{})
+	// Download the bulk data
+	res, err = http.Get(downloadURI)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
 
-		// Extract image URIs
-		imageURIs := make(map[string]string)
-		if uris, ok := cardData["image_uris"].(map[string]interface{}); ok {
-			for k, v := range uris {
-				if urlStr, ok := v.(string); ok {
-					imageURIs[k] = urlStr
-				}
-			}
-		}
+	pr := &progressReader{reader: res.Body, total: res.ContentLength}
 
-		// Extract rarity
-		rarity := "common"
-		if r, ok := cardData["rarity"].(string); ok {
-			rarity = r
-		}
+	if err := json.NewDecoder(pr).Decode(&cards); err != nil {
+		return nil, err
+	}
 
-		// Extract type line
-		typeLine := ""
-		if t, ok := cardData["type_line"].(string); ok {
-			typeLine = t
-		}
+	fmt.Println() // Newline after progress
 
-		// Extract oracle text
-		oracleText := ""
-		if ot, ok := cardData["oracle_text"].(string); ok {
-			oracleText = ot
-		}
+	fmt.Println() // Newline after progress
 
-		// Extract all parts
-		allParts := []interface{}{}
-		if ap, ok := cardData["all_parts"].([]interface{}); ok {
-			allParts = ap
-		}
-
-		card := ScryfallCard{
-			ID:         cardData["id"].(string),
-			Name:       cardData["name"].(string),
-			ImageURIs:  imageURIs,
-			ScryfallID: cardData["id"].(string),
-			Rarity:     rarity,
-			TypeLine:   typeLine,
-			OracleText: oracleText,
-			AllParts:   allParts,
-		}
-
-		cards = append(cards, card)
+	// Save to cache
+	os.MkdirAll("cache", 0755)
+	file, err := os.Create(cacheFile)
+	if err == nil {
+		defer file.Close()
+		json.NewEncoder(file).Encode(cards)
 	}
 
 	return cards, nil
 }
 
-func getRandomTokenFromSet(setCode string) (*ScryfallCard, error) {
-	// Use Scryfall API to get tokens from the set
-	url := fmt.Sprintf("https://api.scryfall.com/cards/search?q=set:t%s+game:paper+type:token&unique=prints", setCode)
-	res, err := http.Get(url)
+func getRandomCardsFromSet(setCode string, count int) ([]ScryfallCard, error) {
+	allCards, err := getBulkCards()
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
 
-	// Parse the response
-	var result map[string]interface{}
-	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+	// Filter cards by set, game:paper, -layout:planar, unique:prints
+	var filteredCards []ScryfallCard
+	for _, card := range allCards {
+		if card.Set != setCode {
+			continue
+		}
+		hasPaper := false
+		for _, game := range card.Games {
+			if game == "paper" {
+				hasPaper = true
+				break
+			}
+		}
+		if !hasPaper {
+			continue
+		}
+		if card.Layout == "planar" || card.Layout == "scheme" {
+			continue
+		}
+		// Assuming default_cards are unique prints
+		filteredCards = append(filteredCards, card)
+	}
+
+	fmt.Printf("Found %d cards in set %s\n", len(filteredCards), setCode)
+
+	if len(filteredCards) == 0 {
+		return nil, fmt.Errorf("no cards found in set %s", setCode)
+	}
+
+	// Shuffle
+	rand.Shuffle(len(filteredCards), func(i, j int) {
+		filteredCards[i], filteredCards[j] = filteredCards[j], filteredCards[i]
+	})
+
+	// Take first count
+	if count > len(filteredCards) {
+		count = len(filteredCards)
+	}
+	return filteredCards[:count], nil
+}
+
+func getRandomTokenFromSet(setCode string) (*ScryfallCard, error) {
+	allCards, err := getBulkCards()
+	if err != nil {
 		return nil, err
 	}
 
-	// Extract card data from the response
-	cardsData, ok := result["data"].([]interface{})
-	if !ok || len(cardsData) == 0 {
+	// Filter tokens from the set
+	var tokens []ScryfallCard
+	for _, card := range allCards {
+		if card.Set == "t"+setCode && strings.Contains(strings.ToLower(card.TypeLine), "token") {
+			tokens = append(tokens, card)
+		}
+	}
+
+	if len(tokens) == 0 {
 		return nil, fmt.Errorf("no tokens found in set %s", setCode)
 	}
 
 	// Pick a random token
-	randomIndex := rand.Intn(len(cardsData))
-	cardData := cardsData[randomIndex].(map[string]interface{})
-
-	// Extract image URIs
-	imageURIs := make(map[string]string)
-	if uris, ok := cardData["image_uris"].(map[string]interface{}); ok {
-		for k, v := range uris {
-			if urlStr, ok := v.(string); ok {
-				imageURIs[k] = urlStr
-			}
-		}
-	}
-
-	// Extract rarity
-	rarity := "common"
-	if r, ok := cardData["rarity"].(string); ok {
-		rarity = r
-	}
-
-	// Extract type line
-	typeLine := ""
-	if t, ok := cardData["type_line"].(string); ok {
-		typeLine = t
-	}
-
-	// Extract oracle text
-	oracleText := ""
-	if ot, ok := cardData["oracle_text"].(string); ok {
-		oracleText = ot
-	}
-
-	// Extract all parts
-	allParts := []interface{}{}
-	if ap, ok := cardData["all_parts"].([]interface{}); ok {
-		allParts = ap
-	}
-
-	token := &ScryfallCard{
-		ID:         cardData["id"].(string),
-		Name:       cardData["name"].(string),
-		ImageURIs:  imageURIs,
-		ScryfallID: cardData["id"].(string),
-		Rarity:     rarity,
-		TypeLine:   typeLine,
-		OracleText: oracleText,
-		AllParts:   allParts,
-	}
-
-	return token, nil
+	randomIndex := rand.Intn(len(tokens))
+	return &tokens[randomIndex], nil
 }
 
 func getTokenByID(id string) (*ScryfallCard, error) {
-	url := fmt.Sprintf("https://api.scryfall.com/cards/%s", id)
-	res, err := http.Get(url)
+	allCards, err := getBulkCards()
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
 
-	var cardData map[string]interface{}
-	if err := json.NewDecoder(res.Body).Decode(&cardData); err != nil {
-		return nil, err
-	}
-
-	// Extract image URIs
-	imageURIs := make(map[string]string)
-	if uris, ok := cardData["image_uris"].(map[string]interface{}); ok {
-		for k, v := range uris {
-			if urlStr, ok := v.(string); ok {
-				imageURIs[k] = urlStr
-			}
+	for _, card := range allCards {
+		if card.ID == id {
+			return &card, nil
 		}
 	}
 
-	// Extract rarity
-	rarity := "common"
-	if r, ok := cardData["rarity"].(string); ok {
-		rarity = r
-	}
-
-	// Extract type line
-	typeLine := ""
-	if t, ok := cardData["type_line"].(string); ok {
-		typeLine = t
-	}
-
-	// Extract oracle text
-	oracleText := ""
-	if ot, ok := cardData["oracle_text"].(string); ok {
-		oracleText = ot
-	}
-
-	// Extract all parts
-	allParts := []interface{}{}
-	if ap, ok := cardData["all_parts"].([]interface{}); ok {
-		allParts = ap
-	}
-
-	token := &ScryfallCard{
-		ID:         cardData["id"].(string),
-		Name:       cardData["name"].(string),
-		ImageURIs:  imageURIs,
-		ScryfallID: cardData["id"].(string),
-		Rarity:     rarity,
-		TypeLine:   typeLine,
-		OracleText: oracleText,
-		AllParts:   allParts,
-	}
-
-	return token, nil
+	return nil, fmt.Errorf("token with id %s not found", id)
 }
 
 // generateProperBoosterPack creates a booster pack with proper MTG distribution
@@ -317,6 +284,8 @@ func generateProperBoosterPack(setCode string) ([]ScryfallCard, error) {
 			raresMythics = append(raresMythics, card)
 		}
 	}
+
+	fmt.Printf("Commons: %d, Uncommons: %d, Rares/Mythics: %d, Basic Lands: %d\n", len(commons), len(uncommons), len(raresMythics), len(basicLands))
 
 	// Build the booster pack according to standard distribution
 
