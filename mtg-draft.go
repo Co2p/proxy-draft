@@ -494,9 +494,6 @@ func generateBooster(i int, wg *sync.WaitGroup) (err error) {
 }
 
 func main() {
-	// Seed random number generator once at startup
-	rand.Seed(time.Now().UnixNano())
-
 	numBoosters := NUM_PLAYERS * BOOSTERS_PER_PLAYER
 	fmt.Printf("Generating %d %s booster packs. ", numBoosters, SET_CODE)
 	spin := spinner.New(spinner.CharSets[14], 50*time.Millisecond)
