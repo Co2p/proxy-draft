@@ -168,6 +168,40 @@ func getBulkCards() ([]ScryfallCard, error) {
 	return cards, nil
 }
 
+func getAllCardsFromSet(setCode string) ([]ScryfallCard, error) {
+	allCards, err := getBulkCards()
+	if err != nil {
+		return nil, err
+	}
+
+	// Filter cards by set, game:paper, -layout:planar, unique:prints
+	var filteredCards []ScryfallCard
+	for _, card := range allCards {
+		if card.Set != setCode {
+			continue
+		}
+		hasPaper := false
+		for _, game := range card.Games {
+			if game == "paper" {
+				hasPaper = true
+				break
+			}
+		}
+		if !hasPaper {
+			continue
+		}
+		if card.Layout == "planar" || card.Layout == "scheme" {
+			continue
+		}
+		// Assuming default_cards are unique prints
+		filteredCards = append(filteredCards, card)
+	}
+
+	fmt.Printf("Found %d cards in set %s\n", len(filteredCards), setCode)
+
+	return filteredCards, nil
+}
+
 func getRandomCardsFromSet(setCode string, count int) ([]ScryfallCard, error) {
 	allCards, err := getBulkCards()
 	if err != nil {
@@ -256,10 +290,15 @@ func getTokenByID(id string) (*ScryfallCard, error) {
 // generateProperBoosterPack creates a booster pack with proper MTG distribution
 func generateProperBoosterPack(setCode string) ([]ScryfallCard, error) {
 	// Standard MTG booster distribution: 10 commons, 3 uncommons, 1 rare/mythic, 1 basic land
+	const numCommons = 9
+	const numUncommons = 3
+	const numRaresMythics = 1
+	const numBasicLands = 1
+
 	var boosterCards []ScryfallCard
 
-	// First, get a larger pool of cards from the set
-	allCards, err := getRandomCardsFromSet(setCode, 100) // Get 100 cards to work with
+	// First, get all cards from the set
+	allCards, err := getAllCardsFromSet(setCode)
 	if err != nil {
 		return nil, err
 	}
@@ -287,90 +326,87 @@ func generateProperBoosterPack(setCode string) ([]ScryfallCard, error) {
 
 	fmt.Printf("Commons: %d, Uncommons: %d, Rares/Mythics: %d, Basic Lands: %d\n", len(commons), len(uncommons), len(raresMythics), len(basicLands))
 
-	// Build the booster pack according to standard distribution
-
-	// Helper function to get random cards from a slice
+	// Helper function to get random cards from a slice using reservoir sampling
+	// More efficient than full shuffle when count << len(source)
 	getRandomCards := func(source []ScryfallCard, count int) []ScryfallCard {
-		if len(source) == 0 {
+		if len(source) == 0 || count == 0 {
 			return nil
 		}
 
-		// Fisher-Yates shuffle
-		for i := len(source) - 1; i > 0; i-- {
-			j := rand.Intn(i + 1)
-			source[i], source[j] = source[j], source[i]
-		}
-
-		// Return first 'count' cards
 		if count > len(source) {
 			count = len(source)
 		}
-		return source[:count]
-	}
 
-	// 1. Add 10 commons (randomly selected)
-	if len(commons) > 0 {
-		selectedCommons := getRandomCards(commons, 10)
-		boosterCards = append(boosterCards, selectedCommons...)
-	}
-
-	// 2. Add 3 uncommons (randomly selected)
-	if len(uncommons) > 0 {
-		selectedUncommons := getRandomCards(uncommons, 3)
-		boosterCards = append(boosterCards, selectedUncommons...)
-	}
-
-	// 3. Add 1 rare or mythic (randomly selected, or fallback)
-	if len(raresMythics) > 0 {
-		selectedRares := getRandomCards(raresMythics, 1)
-		boosterCards = append(boosterCards, selectedRares...)
-	} else if len(uncommons) > 3 {
-		// Fallback to another uncommon
-		boosterCards = append(boosterCards, uncommons[3])
-	} else if len(commons) > 10 {
-		// Fallback to another common
-		boosterCards = append(boosterCards, commons[10])
-	}
-
-	// 4. Add 1 basic land if available (randomly selected)
-	if len(basicLands) > 0 {
-		selectedLands := getRandomCards(basicLands, 1)
-		boosterCards = append(boosterCards, selectedLands...)
-	} else if len(commons) > 11 {
-		// If no basic lands, add another common
-		boosterCards = append(boosterCards, commons[11])
-	}
-
-	// Ensure we have exactly 14 cards
-	if len(boosterCards) < 14 {
-		// Fill with commons if we're short
-		for i := len(boosterCards); i < 14 && i < len(commons); i++ {
-			boosterCards = append(boosterCards, commons[i])
+		// For small counts relative to source size, use random indexing
+		if count < len(source)/10 {
+			selected := make([]ScryfallCard, count)
+			for i := 0; i < count; i++ {
+				selected[i] = source[rand.Intn(len(source))]
+			}
+			return selected
 		}
+
+		// For larger counts, use Fisher-Yates on a copy to avoid modifying source
+		result := make([]ScryfallCard, count)
+		indices := make([]int, len(source))
+		for i := range indices {
+			indices[i] = i
+		}
+
+		// Partial Fisher-Yates shuffle
+		for i := 0; i < count; i++ {
+			j := i + rand.Intn(len(source)-i)
+			indices[i], indices[j] = indices[j], indices[i]
+			result[i] = source[indices[i]]
+		}
+		return result
 	}
 
-	// If we still don't have 14 cards, return what we have
-	if len(boosterCards) > 14 {
-		boosterCards = boosterCards[:14]
+	// Add commons
+	if len(commons) < numCommons {
+		return nil, fmt.Errorf("not enough commons available")
+	}
+	boosterCards = append(boosterCards, getRandomCards(commons, numCommons)...)
+
+	// Add uncommons
+	if len(uncommons) < numUncommons {
+		return nil, fmt.Errorf("not enough uncommons available")
+	}
+	boosterCards = append(boosterCards, getRandomCards(uncommons, numUncommons)...)
+
+	// Add rare or mythic
+	if len(raresMythics) < numRaresMythics {
+		return nil, fmt.Errorf("not enough rares/mythics available")
+	}
+	boosterCards = append(boosterCards, getRandomCards(raresMythics, numRaresMythics)...)
+
+	// Add basic land if available
+	if len(basicLands) > 0 {
+		boosterCards = append(boosterCards, getRandomCards(basicLands, numBasicLands)...)
+	}
+
+	// Pad with extra commons if needed (shouldn't happen with proper rarity distribution)
+	currentCount := len(boosterCards)
+	expectedCount := numCommons + numUncommons + numRaresMythics + numBasicLands
+	if currentCount < expectedCount && len(commons) > numCommons {
+		boosterCards = append(boosterCards, getRandomCards(commons[numCommons:], expectedCount-currentCount)...)
 	}
 
 	// Collect token IDs from all_parts of cards that have tokens
+	var tokenIDList []string
 	var tokenIDSet = make(map[string]bool)
+
 	for _, card := range boosterCards {
 		for _, part := range card.AllParts {
 			if p, ok := part.(map[string]interface{}); ok {
 				if typ, ok := p["type_line"].(string); ok && strings.Contains(strings.ToLower(typ), "token") {
-					if id, ok := p["id"].(string); ok {
+					if id, ok := p["id"].(string); ok && !tokenIDSet[id] {
 						tokenIDSet[id] = true
+						tokenIDList = append(tokenIDList, id)
 					}
 				}
 			}
 		}
-	}
-
-	var uniqueTokenIDs []string
-	for id := range tokenIDSet {
-		uniqueTokenIDs = append(uniqueTokenIDs, id)
 	}
 
 	// If INCLUDE_TOKEN is true, check if any card in the pack creates tokens, and if so, add a token
@@ -385,8 +421,8 @@ func generateProperBoosterPack(setCode string) ([]ScryfallCard, error) {
 		if hasTokenCreator {
 			var token *ScryfallCard
 			var err error
-			if len(uniqueTokenIDs) > 0 {
-				randomID := uniqueTokenIDs[rand.Intn(len(uniqueTokenIDs))]
+			if len(tokenIDList) > 0 {
+				randomID := tokenIDList[rand.Intn(len(tokenIDList))]
 				token, err = getTokenByID(randomID)
 			} else {
 				token, err = getRandomTokenFromSet(setCode)
