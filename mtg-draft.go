@@ -19,7 +19,7 @@ import (
 
 const NUM_PLAYERS = 2
 const BOOSTERS_PER_PLAYER = 6
-const SET_CODE = "ecl"
+const SET_CODE = "who"
 const INCLUDE_TOKEN = true
 
 // Card sizing for printing: 750×1050 pixels at 300 DPI = 63.5×88.9mm (standard MTG card)
@@ -489,6 +489,12 @@ func downloadBoosterImages(cards []ScryfallCard) []string {
 
 // generateBoosterPDFs creates a single PDF from all card images in a booster
 func generateBoosterPDFs(boosterNum int, artFileNames []string) error {
+	// Create set-specific directory if it doesn't exist
+	boosterDir := fmt.Sprintf("./boosters/%s", SET_CODE)
+	if err := os.MkdirAll(boosterDir, 0755); err != nil {
+		return fmt.Errorf("failed to create booster directory: %v", err)
+	}
+
 	// Try up to 3 times in case of transient file access issues
 	maxRetries := 3
 	var lastErr error
@@ -503,7 +509,8 @@ func generateBoosterPDFs(boosterNum int, artFileNames []string) error {
 			"-tile", fmt.Sprintf("%dx%d", CARDS_PER_ROW, CARDS_PER_PAGE/CARDS_PER_ROW))
 
 		var outputBuf bytes.Buffer
-		outputBuf.WriteString("./boosters/booster-")
+		outputBuf.WriteString(boosterDir)
+		outputBuf.WriteString("/booster-")
 		outputBuf.WriteString(fmt.Sprintf("%d", boosterNum+1))
 		outputBuf.WriteString(".pdf")
 		args = append(args, outputBuf.String())
