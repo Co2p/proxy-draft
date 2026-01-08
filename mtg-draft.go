@@ -487,40 +487,50 @@ func downloadBoosterImages(cards []ScryfallCard) []string {
 	return artFileNames
 }
 
-// generateBoosterPDFs creates PDF pages from card images (9 cards per page)
+// generateBoosterPDFs creates a single PDF from all card images in a booster
 func generateBoosterPDFs(boosterNum int, artFileNames []string) error {
-	pageNum := 0
-	for start := 0; start < len(artFileNames); start += CARDS_PER_PAGE {
-		end := start + CARDS_PER_PAGE
-		if end > len(artFileNames) {
-			end = len(artFileNames)
-		}
+	// Try up to 3 times in case of transient file access issues
+	maxRetries := 3
+	var lastErr error
 
-		pageCards := artFileNames[start:end]
-
-		args := make([]string, 0, len(pageCards)+7)
-		args = append(args, pageCards...)
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		// Build montage command for all cards (will automatically paginate)
+		args := make([]string, 0, len(artFileNames)+7)
+		args = append(args, artFileNames...)
 		args = append(args,
 			"-geometry", CARD_WIDTH+"x"+CARD_HEIGHT,
 			"-density", CARD_DENSITY,
 			"-tile", fmt.Sprintf("%dx%d", CARDS_PER_ROW, CARDS_PER_PAGE/CARDS_PER_ROW))
 
 		var outputBuf bytes.Buffer
-		outputBuf.WriteString("./boosters/booster")
-		outputBuf.WriteString(fmt.Sprintf("%d-%d", boosterNum, pageNum))
+		outputBuf.WriteString("./boosters/booster-")
+		outputBuf.WriteString(fmt.Sprintf("%d", boosterNum+1))
 		outputBuf.WriteString(".pdf")
 		args = append(args, outputBuf.String())
 
 		cmd := exec.Command("montage", args...)
 
-		if err := cmd.Run(); err != nil {
-			return err
+		// Capture stderr for debugging
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+
+		err := cmd.Run()
+		if err == nil {
+			return nil // Success
 		}
 
-		pageNum++
+		lastErr = err
+
+		// Brief pause before retry to allow file operations to complete
+		if attempt < maxRetries-1 {
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
 
-	return nil
+	if lastErr != nil {
+		fmt.Fprintf(os.Stderr, "Error generating booster %d PDF after %d attempts: %v\n", boosterNum+1, maxRetries, lastErr)
+	}
+	return lastErr
 }
 
 func main() {
