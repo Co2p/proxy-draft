@@ -19,7 +19,7 @@ import (
 
 const NUM_PLAYERS = 2
 const BOOSTERS_PER_PLAYER = 6
-const SET_CODE = "who"
+const SET_CODES = "lea,leb" // Comma-separated list of set codes (e.g., "lea,blb,lci")
 const INCLUDE_TOKEN = true
 
 // Card sizing for printing: 750×1050 pixels at 300 DPI = 63.5×88.9mm (standard MTG card)
@@ -36,6 +36,7 @@ var (
 	filteredBySet = make(map[string][]ScryfallCard)
 	filterMutex   sync.Mutex
 	httpClient    = &http.Client{Timeout: 30 * time.Second}
+	setCodesList  []string
 )
 
 // Card represents a Magic: The Gathering card
@@ -453,8 +454,11 @@ func selectToken(setCode string, tokenIDList []string) *ScryfallCard {
 func generateBooster(i int, wg *sync.WaitGroup) error {
 	defer wg.Done()
 
+	// Select a random set code from the list
+	setCode := setCodesList[rand.Intn(len(setCodesList))]
+
 	// Get cards for the booster pack with proper MTG booster distribution
-	cards, err := generateProperBoosterPack(SET_CODE)
+	cards, err := generateProperBoosterPack(setCode)
 	if err != nil {
 		fmt.Printf("Error getting cards for booster %d: %v\n", i, err)
 		return err
@@ -464,7 +468,7 @@ func generateBooster(i int, wg *sync.WaitGroup) error {
 	artFileNames := downloadBoosterImages(cards)
 
 	// Generate PDF pages (9 cards per page)
-	return generateBoosterPDFs(i, artFileNames)
+	return generateBoosterPDFs(i, artFileNames, setCode)
 }
 
 // downloadBoosterImages downloads all card images for a booster pack
@@ -488,9 +492,10 @@ func downloadBoosterImages(cards []ScryfallCard) []string {
 }
 
 // generateBoosterPDFs creates a single PDF from all card images in a booster
-func generateBoosterPDFs(boosterNum int, artFileNames []string) error {
+func generateBoosterPDFs(boosterNum int, artFileNames []string, setCode string) error {
+	setDir := fmt.Sprintf("./boosters/%s", strings.Replace(SET_CODES, ",", "_", -1))
 	// Create set-specific directory if it doesn't exist
-	boosterDir := fmt.Sprintf("./boosters/%s", SET_CODE)
+	boosterDir := setDir
 	if err := os.MkdirAll(boosterDir, 0755); err != nil {
 		return fmt.Errorf("failed to create booster directory: %v", err)
 	}
@@ -510,7 +515,7 @@ func generateBoosterPDFs(boosterNum int, artFileNames []string) error {
 
 		var outputBuf bytes.Buffer
 		outputBuf.WriteString(boosterDir)
-		outputBuf.WriteString("/booster-")
+		outputBuf.WriteString(fmt.Sprintf("/booster-%s-", setCode))
 		outputBuf.WriteString(fmt.Sprintf("%d", boosterNum+1))
 		outputBuf.WriteString(".pdf")
 		args = append(args, outputBuf.String())
@@ -541,8 +546,14 @@ func generateBoosterPDFs(boosterNum int, artFileNames []string) error {
 }
 
 func main() {
+	// Parse comma-separated set codes
+	setCodesList = strings.Split(strings.TrimSpace(SET_CODES), ",")
+	for i := range setCodesList {
+		setCodesList[i] = strings.TrimSpace(setCodesList[i])
+	}
+
 	numBoosters := NUM_PLAYERS * BOOSTERS_PER_PLAYER
-	fmt.Printf("Generating %d %s booster packs. ", numBoosters, SET_CODE)
+	fmt.Printf("Generating %d booster packs from sets: %s. ", numBoosters, SET_CODES)
 	spin := spinner.New(spinner.CharSets[14], 50*time.Millisecond)
 	spin.Start()
 
