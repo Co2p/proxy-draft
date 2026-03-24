@@ -1,6 +1,6 @@
 module github.com/lukasschwab/proxy-draft
 
-go 1.25.5
+go 1.24.7
 
 require (
 	github.com/briandowns/spinner v1.23.2

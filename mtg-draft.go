@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -374,12 +375,20 @@ func generateProperBoosterPack(setCode string) ([]ScryfallCard, error) {
 		return nil, err
 	}
 
-	boosterCards = append(boosterCards, getRandomCards(commons, numCommons)...)
-	boosterCards = append(boosterCards, getRandomCards(uncommons, numUncommons)...)
-	boosterCards = append(boosterCards, getRandomCards(raresMythics, numRaresMythics)...)
-
-	if len(basicLands) > 0 {
-		boosterCards = append(boosterCards, getRandomCards(basicLands, numBasicLands)...)
+	// Try Claude-curated selection; fall back to random if unavailable or on error.
+	claudeCards, claudeErr := claudeSelectBooster(context.Background(), setCode, commons, uncommons, raresMythics, basicLands)
+	if claudeErr != nil {
+		fmt.Printf("Warning: Claude curation failed (%v), using random selection\n", claudeErr)
+	}
+	if claudeCards != nil && claudeErr == nil {
+		boosterCards = append(boosterCards, claudeCards...)
+	} else {
+		boosterCards = append(boosterCards, getRandomCards(commons, numCommons)...)
+		boosterCards = append(boosterCards, getRandomCards(uncommons, numUncommons)...)
+		boosterCards = append(boosterCards, getRandomCards(raresMythics, numRaresMythics)...)
+		if len(basicLands) > 0 {
+			boosterCards = append(boosterCards, getRandomCards(basicLands, numBasicLands)...)
+		}
 	}
 
 	// Add token if INCLUDE_TOKEN and any card creates tokens
